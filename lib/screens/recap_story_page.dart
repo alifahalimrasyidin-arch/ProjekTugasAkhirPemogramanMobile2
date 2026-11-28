@@ -1,5 +1,7 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../data/plant_store.dart';
+import '../data/recap_summary.dart';
 import '../theme/app_theme.dart';
 
 /// Ringkasan data kebun untuk satu periode rekap.
@@ -87,6 +89,7 @@ class _Slide {
   final String text;
   final String? actionLabel;
   final VoidCallback? onAction;
+  final List<Uint8List> images; // foto untuk slide bergambar
 
   const _Slide({
     required this.bg,
@@ -98,6 +101,7 @@ class _Slide {
     this.text = '',
     this.actionLabel,
     this.onAction,
+    this.images = const [],
   });
 }
 
@@ -121,6 +125,7 @@ class _RecapStoryPageState extends State<RecapStoryPage>
   late final AnimationController _progress;
   final PageController _pages = PageController();
   late RecapData _data;
+  late RecapSummary _summary;
   bool _sample = false;
   int _index = 0;
 
@@ -128,6 +133,7 @@ class _RecapStoryPageState extends State<RecapStoryPage>
   void initState() {
     super.initState();
     _data = RecapData.fromStore(widget.days);
+    _summary = RecapSummary.compute(widget.days);
     _progress = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 5),
@@ -202,6 +208,30 @@ class _RecapStoryPageState extends State<RecapStoryPage>
             ? 'Ini data contoh. Ceritamu akan tampil seperti ini.'
             : 'Yuk lihat apa saja yang sudah kamu lakukan.',
       ),
+      // Slide foto: hanya muncul jika sudah ada foto tanaman.
+      if (!_sample && _summary.photos.isNotEmpty)
+        _Slide(
+          bg: const Color(0xFF1D5C63),
+          fg: Colors.white,
+          small: 'Momen kebunmu',
+          big: '${_summary.photos.length} foto',
+          text: 'Kamu mengabadikan perjalanan tanamanmu.',
+          images: _summary.photos.take(4).map((p) => p.bytes).toList(),
+        ),
+      if (!_sample &&
+          plantStore.photos.isNotEmpty &&
+          _summary.favorite != null)
+        _Slide(
+          bg: const Color(0xFFB5446E),
+          fg: Colors.white,
+          small: 'Tanaman favoritmu',
+          big: _summary.favorite!.name,
+          text:
+              'Kamu merawatnya ${_summary.favoriteCount} kali, paling sering di periode ini.',
+          images: _summary.favoritePhoto == null
+              ? const []
+              : [_summary.favoritePhoto!.bytes],
+        ),
       if (d.totalActions > 0)
         _Slide(
           bg: AppColors.primary,
@@ -330,6 +360,33 @@ class _RecapStoryPageState extends State<RecapStoryPage>
     );
   }
 
+  Widget _imageBlock(List<Uint8List> images) {
+    Widget tile(Uint8List b, double h) => ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: Image.memory(b,
+              height: h,
+              width: double.infinity,
+              fit: BoxFit.cover,
+              gaplessPlayback: true),
+        );
+    if (images.length == 1) return tile(images.first, 230);
+
+    final rows = <Widget>[];
+    for (var i = 0; i < images.length; i += 2) {
+      final pair = images.skip(i).take(2).toList();
+      rows.add(Row(
+        children: [
+          for (var j = 0; j < pair.length; j++) ...[
+            if (j > 0) const SizedBox(width: 8),
+            Expanded(child: tile(pair[j], 120)),
+          ],
+        ],
+      ));
+      if (i + 2 < images.length) rows.add(const SizedBox(height: 8));
+    }
+    return Column(children: rows);
+  }
+
   Widget _buildSlide(_Slide s) {
     return Container(
       color: s.bg,
@@ -347,6 +404,10 @@ class _RecapStoryPageState extends State<RecapStoryPage>
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (s.images.isNotEmpty) ...[
+              _imageBlock(s.images),
+              const SizedBox(height: 24),
+            ],
             Text(
               s.small,
               style: TextStyle(color: s.fg.withValues(alpha: 0.75), fontSize: 18),

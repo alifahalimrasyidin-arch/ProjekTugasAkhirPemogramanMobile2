@@ -1,12 +1,16 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart' show XFile;
 import '../models/care_rules.dart';
+import '../models/media_records.dart';
 import '../models/plant.dart';
 import '../services/notification_service.dart';
+import 'profile_store.dart';
 
 /// Catatan panen, dipakai untuk statistik dan Rekap.
 class HarvestRecord {
   final String id;
+  final String? plantId;
   final String name;
   final String type;
   final PlantCategory category;
@@ -14,12 +18,13 @@ class HarvestRecord {
   final String how; // cara panen: panen potong, cabut akar, atau petik buah
 
   HarvestRecord(this.name, this.type, this.category, this.how,
-      {DateTime? at, String? id})
+      {DateTime? at, String? id, this.plantId})
       : at = at ?? DateTime.now(),
         id = id ?? DateTime.now().microsecondsSinceEpoch.toString();
 
   Map<String, dynamic> toMap() => {
         'id': id,
+        'plantId': plantId,
         'name': name,
         'type': type,
         'category': category.name,
@@ -34,22 +39,27 @@ class HarvestRecord {
         m['how'] as String,
         at: DateTime.fromMillisecondsSinceEpoch((m['at'] as num).toInt()),
         id: m['id'] as String?,
+        plantId: m['plantId'] as String?,
       );
 }
 
-/// Menyimpan daftar tanaman milik user dan menyinkronkannya ke Firestore.
-/// Data tiap user ada di: users/{uid}/plants, users/{uid}/harvests,
-/// dan users/{uid}/meta/stats.
+/// Menyimpan data kebun milik user dan menyinkronkannya ke Firestore.
+/// Lokasi data: users/{uid}/plants, harvests, deaths, photos, meta/stats.
 /// Setiap kali data berubah, layar yang mendengarkan ikut diperbarui.
 class PlantStore extends ChangeNotifier {
   final List<Plant> _plants = [];
   final List<HarvestRecord> _harvests = [];
+  final List<DeathRecord> _deaths = [];
+  final List<PhotoEntry> _photos = [];
   final List<DateTime> _activity = []; // waktu setiap aksi perawatan
   int _totalAdded = 0;
+  String? _recapUnlockedOn; // tanggal (yyyy-MM-dd) rekap terakhir diputar
   String? _uid; // null = belum login, data tidak disimpan ke cloud
 
   List<Plant> get plants => List.unmodifiable(_plants);
   List<HarvestRecord> get harvests => List.unmodifiable(_harvests);
+  List<DeathRecord> get deaths => List.unmodifiable(_deaths);
+  List<PhotoEntry> get photos => List.unmodifiable(_photos);
 
   // Statistik untuk beranda dan Rekap
   int get totalPlantsEver => _totalAdded;
@@ -60,6 +70,82 @@ class PlantStore extends ChangeNotifier {
   int activityOn(DateTime day) => _activity
       .where((d) => d.year == day.year && d.month == day.month && d.day == day.day)
       .length;
+
+  /// Jumlah aksi perawatan setelah waktu [start].
+  int activityBetween(DateTime start) =>
+      _activity.where((d) => d.isAfter(start)).length;
+
+  // ---------------------------------------------------------------------
+  // Foto
+  // ---------------------------------------------------------------------
+
+  /// Semua foto satu tanaman, urut dari yang terlama.
+  List<PhotoEntry> photosOf(String plantId) =>
+      _photos.where((p) => p.plantId == plantId).toList();
+
+  PhotoEntry? latestPhotoOf(String plantId) {
+    for (var i = _photos.length - 1; i >= 0; i--) {
+      if (_photos[i].plantId == plantId) return _photos[i];
+    }
+    return null;
+  }
+
+  /// Dipakai untuk data lama yang belum menyimpan id tanaman.
+  PhotoEntry? latestPhotoByName(String name, String type) {
+    for (var i = _photos.length - 1; i >= 0; i--) {
+      if (_photos[i].plantName == name && _photos[i].plantType == type) {
+        return _photos[i];
+      }
+    }
+    return null;
+  }
+
+  /// Simpan satu foto tanaman. Gambar sudah dikecilkan oleh image_picker,
+  /// lalu disimpan sebagai base64 di Firestore.
+  Future<bool> addPhoto(Plant plant, String path) async {
+    try {
+      final bytes = await XFile(path).readAsBytes();
+      if (bytes.length > 650000) return false; // batas dokumen Firestore 1 MiB
+      final entry = PhotoEntry(
+        plantId: plant.id,
+        plantName: plant.name,
+        plantType: plant.type,
+        category: plant.category,
+        bytes: bytes,
+      );
+      _photos.add(entry);
+      _userDoc
+          ?.collection('photos')
+          .doc(entry.id)
+          .set(entry.toMap())
+          .catchError(_report);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _report(e);
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Rekap: pencapaian baru terbuka setelah rekap diputar, berlaku per hari
+  // ---------------------------------------------------------------------
+
+  static String _dayKey(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// True jika hari ini user sudah memutar rekap.
+  bool get recapUnlockedToday => _recapUnlockedOn == _dayKey(DateTime.now());
+
+  /// Dipanggil setelah user selesai melihat rekap (story).
+  void markRecapViewed() {
+    final key = _dayKey(DateTime.now());
+    if (_recapUnlockedOn == key) return;
+    _recapUnlockedOn = key;
+    _userDoc?.collection('meta').doc('stats').set(
+        {'recapUnlockedOn': key}, SetOptions(merge: true)).catchError(_report);
+    notifyListeners();
+  }
 
   // ---------------------------------------------------------------------
   // Firestore
@@ -76,14 +162,22 @@ class PlantStore extends ChangeNotifier {
     _uid = uid;
     _plants.clear();
     _harvests.clear();
+    _deaths.clear();
+    _photos.clear();
     _activity.clear();
     _totalAdded = 0;
+    _recapUnlockedOn = null;
 
-    const wait = Duration(seconds: 10);
+    await profileStore.loadPhoto(uid); // foto profil
+
+    const wait = Duration(seconds: 12);
     try {
       final doc = _userDoc!;
       final plantsSnap = await doc.collection('plants').get().timeout(wait);
       final harvestSnap = await doc.collection('harvests').get().timeout(wait);
+      final deathSnap = await doc.collection('deaths').get().timeout(wait);
+      final photoSnap =
+          await doc.collection('photos').get().timeout(const Duration(seconds: 25));
       final statsSnap =
           await doc.collection('meta').doc('stats').get().timeout(wait);
 
@@ -103,9 +197,28 @@ class PlantStore extends ChangeNotifier {
       }
       _harvests.sort((a, b) => a.at.compareTo(b.at));
 
+      for (final d in deathSnap.docs) {
+        try {
+          _deaths.add(DeathRecord.fromMap(d.data()));
+        } catch (e) {
+          _report('tanaman mati ${d.id} dilewati: $e');
+        }
+      }
+      _deaths.sort((a, b) => a.at.compareTo(b.at));
+
+      for (final d in photoSnap.docs) {
+        try {
+          _photos.add(PhotoEntry.fromMap(d.data()));
+        } catch (e) {
+          _report('foto ${d.id} dilewati: $e');
+        }
+      }
+      _photos.sort((a, b) => a.at.compareTo(b.at));
+
       final stats = statsSnap.data();
       if (stats != null) {
         _totalAdded = (stats['totalAdded'] as num?)?.toInt() ?? 0;
+        _recapUnlockedOn = stats['recapUnlockedOn'] as String?;
         for (final ms in (stats['activity'] as List?) ?? const []) {
           _activity.add(
               DateTime.fromMillisecondsSinceEpoch((ms as num).toInt()));
@@ -131,8 +244,11 @@ class PlantStore extends ChangeNotifier {
     notificationService.syncDaily(false);
     _plants.clear();
     _harvests.clear();
+    _deaths.clear();
+    _photos.clear();
     _activity.clear();
     _totalAdded = 0;
+    _recapUnlockedOn = null;
     _uid = null;
     notifyListeners();
   }
@@ -153,7 +269,7 @@ class PlantStore extends ChangeNotifier {
   }
 
   void _addHarvest(Plant p, String how) {
-    final h = HarvestRecord(p.name, p.type, p.category, how);
+    final h = HarvestRecord(p.name, p.type, p.category, how, plantId: p.id);
     _harvests.add(h);
     _userDoc
         ?.collection('harvests')
@@ -246,7 +362,27 @@ class PlantStore extends ChangeNotifier {
   }
 
   /// Tanaman mati atau tidak layak dirawat: datanya dihapus.
+  /// Jika sudah dirawat minimal sampai hari ke-7, kejadian ini dicatat
+  /// sebagai tanaman mati. Yang dihapus lebih awal dianggap salah input
+  /// dan tidak ikut dihitung di Rekap.
   void remove(Plant plant) {
+    final day = DateTime.now().difference(plant.plantedAt).inDays + 1;
+    if (day >= 7) {
+      final d = DeathRecord(
+        plantId: plant.id,
+        name: plant.name,
+        type: plant.type,
+        category: plant.category,
+        plantedAt: plant.plantedAt,
+        careCount: plant.logs.length,
+      );
+      _deaths.add(d);
+      _userDoc
+          ?.collection('deaths')
+          .doc(d.id)
+          .set(d.toMap())
+          .catchError(_report);
+    }
     _plants.remove(plant);
     _deletePlant(plant);
     notificationService.cancelFor(plant);
@@ -256,12 +392,6 @@ class PlantStore extends ChangeNotifier {
 
   void addNote(Plant plant, String text) {
     plant.notes.add(PlantNote(text));
-    _savePlant(plant);
-    notifyListeners();
-  }
-
-  void addPhoto(Plant plant, String path) {
-    plant.photoPaths.add(path);
     _savePlant(plant);
     notifyListeners();
   }

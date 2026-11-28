@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../data/plant_store.dart';
 import '../models/care_rules.dart';
+import '../models/media_records.dart';
 import '../models/plant.dart';
 import '../services/weather_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/photo_viewer.dart';
 
 /// Halaman detail satu tanaman: status, tugas hari ini, panen,
 /// catatan, foto, dan tanaman mati.
@@ -758,8 +760,8 @@ class _PlantDetailPageState extends State<PlantDetailPage> {
           children: [
             _addPhotoTile(context),
             for (final path in _draftPhotos) _photoTile(path, draft: true),
-            for (final path in plant.photoPaths.reversed)
-              _photoTile(path, draft: false),
+            for (final entry in plantStore.photosOf(plant.id).reversed)
+              _savedPhotoTile(entry),
           ],
         ),
       ),
@@ -846,6 +848,23 @@ class _PlantDetailPageState extends State<PlantDetailPage> {
     );
   }
 
+  /// Foto yang sudah tersimpan di akun. Ketuk untuk membukanya layar penuh.
+  Widget _savedPhotoTile(PhotoEntry entry) {
+    final all = plantStore.photosOf(plant.id);
+    final index = all.indexWhere((e) => e.id == entry.id);
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: GestureDetector(
+        onTap: () => openPhotoViewer(context, all, index < 0 ? 0 : index),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: Image.memory(entry.bytes,
+              width: 92, height: 92, fit: BoxFit.cover, gaplessPlayback: true),
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickPhoto() async {
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
@@ -872,8 +891,8 @@ class _PlantDetailPageState extends State<PlantDetailPage> {
 
     final picked = await ImagePicker().pickImage(
       source: source,
-      maxWidth: 1024,
-      imageQuality: 85,
+      maxWidth: 800,
+      imageQuality: 70,
     );
     if (picked != null && mounted) {
       setState(() => _draftPhotos.add(picked.path));
@@ -936,8 +955,8 @@ class _PlantDetailPageState extends State<PlantDetailPage> {
       icon: Icons.delete_forever_outlined,
       color: AppColors.danger,
       title: 'Hapus "${plant.name}"?',
-      text: 'Tanaman dihapus dari kebunmu bersama datanya. '
-          'Tindakan ini tidak bisa dibatalkan.',
+      text: 'Tanaman dihapus dari kebunmu. Foto yang sudah tersimpan '
+          'tetap muncul di Rekap. Tindakan ini tidak bisa dibatalkan.',
       extra: Container(
         width: double.infinity,
         padding: const EdgeInsets.all(12),
@@ -948,7 +967,7 @@ class _PlantDetailPageState extends State<PlantDetailPage> {
         child: Text(
           '${plant.logs.length} catatan perawatan, '
           '${plant.notes.length} catatan tulisan, '
-          '${plant.photoPaths.length} foto',
+          '${plantStore.photosOf(plant.id).length} foto',
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 12.5),
         ),
@@ -1036,9 +1055,12 @@ class _PlantDetailPageState extends State<PlantDetailPage> {
       plantStore.logCare(plant, k);
     }
     if (note.isNotEmpty) plantStore.addNote(plant, note);
-    for (final p in _draftPhotos) {
-      plantStore.addPhoto(plant, p);
+    var skipped = 0; // foto yang terlalu besar
+    for (final path in List<String>.of(_draftPhotos)) {
+      final saved = await plantStore.addPhoto(plant, path);
+      if (!saved) skipped++;
     }
+    if (!mounted) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _draftTasks.clear();
@@ -1046,7 +1068,11 @@ class _PlantDetailPageState extends State<PlantDetailPage> {
       _noteC.clear();
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Perawatan hari ini tersimpan.')),
+      SnackBar(
+        content: Text(skipped == 0
+            ? 'Perawatan hari ini tersimpan.'
+            : 'Tersimpan, tetapi $skipped foto terlalu besar dan dilewati.'),
+      ),
     );
   }
 

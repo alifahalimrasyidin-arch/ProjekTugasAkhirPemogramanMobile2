@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../theme/app_theme.dart';
@@ -34,12 +33,19 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Widget _avatar(double radius) {
-    final path = profileStore.photoPath;
+    final bytes = profileStore.photoBytes;
+    final url = profileStore.photoUrl;
+    ImageProvider? image;
+    if (bytes != null) {
+      image = MemoryImage(bytes);
+    } else if (url != null) {
+      image = NetworkImage(url);
+    }
     return CircleAvatar(
       radius: radius,
       backgroundColor: AppColors.primary,
-      backgroundImage: path == null ? null : FileImage(File(path)),
-      child: path == null
+      backgroundImage: image,
+      child: image == null
           ? Icon(Icons.person, size: radius, color: Colors.white)
           : null,
     );
@@ -121,8 +127,14 @@ class _DashboardPageState extends State<DashboardPage> {
     if (source == null) return;
 
     final picked = await ImagePicker()
-        .pickImage(source: source, maxWidth: 800, imageQuality: 85);
-    if (picked != null) profileStore.setPhoto(picked.path);
+        .pickImage(source: source, maxWidth: 480, imageQuality: 70);
+    if (picked == null) return;
+    final saved = await profileStore.setPhoto(picked.path);
+    if (!saved && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Foto terlalu besar. Coba foto lain.')),
+      );
+    }
   }
 
   Future<void> _editProfile() async {

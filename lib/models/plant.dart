@@ -240,7 +240,6 @@ class Plant {
   DateTime? lastCutAt;
   final List<CareLog> logs = [];
   final List<PlantNote> notes = [];
-  final List<String> photoPaths = [];
 
   Plant({
     String? id,
@@ -272,7 +271,6 @@ class Plant {
         'lastCutAt': lastCutAt?.millisecondsSinceEpoch,
         'logs': logs.map((l) => l.toMap()).toList(),
         'notes': notes.map((n) => n.toMap()).toList(),
-        'photoPaths': photoPaths,
       };
 
   /// Bangun kembali objek Plant dari data Firestore.
@@ -301,9 +299,6 @@ class Plant {
     }
     for (final e in (m['notes'] as List?) ?? const []) {
       plant.notes.add(PlantNote.fromMap(Map<String, dynamic>.from(e as Map)));
-    }
-    for (final e in (m['photoPaths'] as List?) ?? const []) {
-      plant.photoPaths.add(e as String);
     }
     return plant;
   }
